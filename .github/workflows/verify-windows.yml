@@ -1,0 +1,74 @@
+name: Verify Windows Build & Runtime
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  verify-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Windows zero-dependency installer (compile + icon + shortcut)
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\install_win.ps1 -NoLaunch
+
+      - name: Verify build artifacts & desktop shortcut exist
+        shell: powershell
+        run: |
+          $exe = Join-Path $env:LOCALAPPDATA "SinkoOnline\SinkoOnline.exe"
+          $ico = Join-Path $env:LOCALAPPDATA "SinkoOnline\SinkoOnline.ico"
+          $lnk = Join-Path ([Environment]::GetFolderPath("Desktop")) "Sinko Online.lnk"
+          if (-not (Test-Path $exe)) { throw "Missing EXE: $exe" }
+          if (-not (Test-Path $ico)) { throw "Missing ICO: $ico" }
+          if (-not (Test-Path $lnk)) { throw "Missing Shortcut: $lnk" }
+          Get-Item $exe, $ico, $lnk | Format-Table Name, Length, FullName
+
+      - name: Smoke test launch, screenshot, and single-instance restart
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -AssemblyName System.Drawing
+          $exe = Join-Path $env:LOCALAPPDATA "SinkoOnline\SinkoOnline.exe"
+
+          # 1. 首次启动并确认 2 秒后进程正常存活
+          $p1 = Start-Process -FilePath $exe -PassThru
+          Start-Sleep -Seconds 2
+          if ($p1.HasExited) {
+            throw "SinkoOnline.exe exited unexpectedly with code $($p1.ExitCode)"
+          }
+
+          # 2. 截取真实 Windows 桌面截图供肉眼验收
+          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
+          $g = [System.Drawing.Graphics]::FromImage($bmp)
+          $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+          $bmp.Save("windows_verify_screenshot.png", [System.Drawing.Imaging.ImageFormat]::Png)
+          $g.Dispose(); $bmp.Dispose()
+
+          # 3. 模拟再次点击桌面快捷方式：第二个进程应通知首进程重开并在 2 秒内自动退出
+          $p2 = Start-Process -FilePath $exe -PassThru
+          $exited = $p2.WaitForExit(3000)
+          if (-not $exited) {
+            $p2 | Stop-Process -Force
+            throw "Second instance did not exit cleanly (single-instance check failed)"
+          }
+          if ($p1.HasExited) {
+            throw "Primary instance crashed after receiving restart broadcast"
+          }
+
+          Write-Host "ALL WINDOWS CHECKS PASSED!"
+          Stop-Process -Id $p1.Id -Force
+
+      - name: Upload Windows screenshot and built EXE for inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: sinko-online-windows-verification
+          path: |
+            windows_verify_screenshot.png
+            ${{ env.LOCALAPPDATA }}\SinkoOnline\SinkoOnline.exe
+            ${{ env.LOCALAPPDATA }}\SinkoOnline\SinkoOnline.ico

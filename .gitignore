@@ -1,0 +1,5 @@
+.DS_Store
+*.exe
+*.ico
+*.app/
+windows_verify_screenshot.png
